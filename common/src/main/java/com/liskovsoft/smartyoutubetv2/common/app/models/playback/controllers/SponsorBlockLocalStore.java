@@ -56,7 +56,7 @@ public final class SponsorBlockLocalStore {
         for (SponsorSegment segment : segments) {
             if (isValid(segment)) entries.put(toJson(segment, false));
         }
-        root.put(videoId, entries);
+        putValue(root, videoId, entries);
         trimOldest(root);
         writeRoot(root);
     }
@@ -70,7 +70,7 @@ public final class SponsorBlockLocalStore {
         JSONArray entries = root.optJSONArray(videoId);
         if (entries == null) entries = new JSONArray();
         entries.put(toJson(new LocalSegment(startMs, endMs, category, action), true));
-        root.put(videoId, entries);
+        putValue(root, videoId, entries);
         trimOldest(root);
         writeRoot(root);
         return true;
@@ -89,7 +89,7 @@ public final class SponsorBlockLocalStore {
             if (item.optBoolean("personal", false)) removed++;
             else kept.put(item);
         }
-        root.put(videoId, kept);
+        putValue(root, videoId, kept);
         writeRoot(root);
         return removed;
     }
@@ -103,6 +103,11 @@ public final class SponsorBlockLocalStore {
 
     private void writeRoot(JSONObject root) {
         mPrefs.setProfileData(PREF_KEY, root.toString());
+    }
+
+    private void putValue(JSONObject root, String key, JSONArray value) {
+        try { root.put(key, value); }
+        catch (JSONException ignored) { }
     }
 
     private void trimOldest(JSONObject root) {
