@@ -1,160 +1,220 @@
 package com.liskovsoft.smartyoutubetv2.common.app.models.playback.controllers;
 
+import android.content.ContentValues;
 import android.content.Context;
+import android.database.Cursor;
+import android.database.sqlite.SQLiteDatabase;
+import android.database.sqlite.SQLiteOpenHelper;
+
 import com.liskovsoft.mediaserviceinterfaces.data.SponsorSegment;
-import com.liskovsoft.smartyoutubetv2.common.prefs.AppPrefs;
-import org.json.JSONArray;
-import org.json.JSONException;
-import org.json.JSONObject;
+
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.Iterator;
 import java.util.List;
 
-/** Persistent cache for community segments and user-created local segments. */
+/**
+ * On-device SponsorBlock segment store.
+ *
+ * Community imports and personal segments are kept in separate rows. Playback
+ * reads only this database; it does not contact SponsorBlock.
+ */
 public final class SponsorBlockLocalStore {
-    private static final String PREF_KEY = "sponsorblock_local_segments_v1";
-    private static final int MAX_CACHED_VIDEOS = 300;
+    private static final int DB_VERSION = 1;
+    private static final String DB_NAME = "sponsorblock-local.db";
+    private static final String TABLE_SEGMENTS = "segments";
+    private static final String COL_ID = "_id";
+    private static final String COL_VIDEO_ID = "video_id";
+    private static final String COL_START_MS = "start_ms";
+    private static final String COL_END_MS = "end_ms";
+    private static final String COL_CATEGORY = "category";
+    private static final String COL_ACTION = "action";
+    private static final String COL_SOURCE = "source";
+    private static final int SOURCE_COMMUNITY = 0;
+    private static final int SOURCE_PERSONAL = 1;
+
     private static SponsorBlockLocalStore sInstance;
-    private final AppPrefs mPrefs;
+    private final DatabaseHelper mHelper;
 
     private SponsorBlockLocalStore(Context context) {
-        mPrefs = AppPrefs.instance(context.getApplicationContext());
+        mHelper = new DatabaseHelper(context.getApplicationContext());
     }
 
     public static synchronized SponsorBlockLocalStore instance(Context context) {
-        if (sInstance == null) sInstance = new SponsorBlockLocalStore(context);
+        if (sInstance == null) {
+            sInstance = new SponsorBlockLocalStore(context);
+        }
         return sInstance;
     }
 
+    /** Returns all locally available segments for a video, ordered by start time. */
     public synchronized List<SponsorSegment> getSegments(String videoId) {
-        if (videoId == null) return Collections.emptyList();
-        JSONArray entries = readRoot().optJSONArray(videoId);
-        if (entries == null) return Collections.emptyList();
+        if (videoId == null || videoId.isEmpty()) {
+            return Collections.emptyList();
+        }
+
         List<SponsorSegment> result = new ArrayList<>();
-        for (int i = 0; i < entries.length(); i++) {
-            JSONObject item = entries.optJSONObject(i);
-            if (item == null) continue;
-            LocalSegment segment = parse(item);
-            if (segment != null) result.add(segment);
+        SQLiteDatabase db = mHelper.getReadableDatabase();
+        try (Cursor cursor = db.query(TABLE_SEGMENTS,
+                new String[]{COL_START_MS, COL_END_MS, COL_CATEGORY, COL_ACTION},
+                COL_VIDEO_ID + "=?",
+                new String[]{videoId},
+                null, null, COL_START_MS + " ASC, " + COL_END_MS + " ASC")) {
+            while (cursor.moveToNext()) {
+                long startMs = cursor.getLong(0);
+                long endMs = cursor.getLong(1);
+                String category = cursor.getString(2);
+                String action = cursor.getString(3);
+                if (isValid(startMs, endMs, category)) {
+                    result.add(new LocalSegment(startMs, endMs, category, action));
+                }
+            }
         }
         return result;
     }
 
-    /** Replace only cached community data; personal segments are preserved. */
+    /**
+     * Replaces imported community rows for one video without touching personal rows.
+     * This is intentionally local-only: callers must supply data already imported
+     * onto the device; this class performs no network requests.
+     */
     public synchronized void saveCommunitySegments(String videoId, List<SponsorSegment> segments) {
-        if (videoId == null || segments == null) return;
-        JSONObject root = readRoot();
-        JSONArray entries = new JSONArray();
-        JSONArray previous = root.optJSONArray(videoId);
-        if (previous != null) {
-            for (int i = 0; i < previous.length(); i++) {
-                JSONObject item = previous.optJSONObject(i);
-                if (item != null && item.optBoolean("personal", false)) entries.put(item);
+        if (videoId == null || videoId.isEmpty() || segments == null) {
+            return;
+        }
+
+        SQLiteDatabase db = mHelper.getWritableDatabase();
+        db.beginTransaction();
+        try {
+            db.delete(TABLE_SEGMENTS,
+                    COL_VIDEO_ID + "=? AND " + COL_SOURCE + "=?",
+                    new String[]{videoId, String.valueOf(SOURCE_COMMUNITY)});
+            for (SponsorSegment segment : segments) {
+                if (segment != null && isValid(segment.getStartMs(), segment.getEndMs(), segment.getCategory())) {
+                    db.insertOrThrow(TABLE_SEGMENTS, null,
+                            toValues(videoId, segment.getStartMs(), segment.getEndMs(),
+                                    segment.getCategory(), segment.getAction(), SOURCE_COMMUNITY));
+                }
             }
+            db.setTransactionSuccessful();
+        } finally {
+            db.endTransaction();
         }
-        for (SponsorSegment segment : segments) {
-            if (isValid(segment)) entries.put(toJson(segment, false));
-        }
-        putValue(root, videoId, entries);
-        trimOldest(root);
-        writeRoot(root);
     }
 
-    /** Save a user-defined segment locally. Times are milliseconds. */
+    /** Saves a user-created segment. Times are milliseconds. */
     public synchronized boolean addPersonalSegment(String videoId, long startMs, long endMs,
                                                     String category, String action) {
-        if (videoId == null || category == null || category.trim().isEmpty()
-                || startMs < 0 || endMs <= startMs) return false;
-        JSONObject root = readRoot();
-        JSONArray entries = root.optJSONArray(videoId);
-        if (entries == null) entries = new JSONArray();
-        entries.put(toJson(new LocalSegment(startMs, endMs, category, action), true));
-        putValue(root, videoId, entries);
-        trimOldest(root);
-        writeRoot(root);
-        return true;
+        if (videoId == null || videoId.isEmpty() || !isValid(startMs, endMs, category)) {
+            return false;
+        }
+
+        SQLiteDatabase db = mHelper.getWritableDatabase();
+        return db.insert(TABLE_SEGMENTS, null,
+                toValues(videoId, startMs, endMs, category,
+                        action == null ? SponsorSegment.ACTION_SKIP : action,
+                        SOURCE_PERSONAL)) != -1;
     }
 
     public synchronized int removePersonalSegments(String videoId) {
-        if (videoId == null) return 0;
-        JSONObject root = readRoot();
-        JSONArray previous = root.optJSONArray(videoId);
-        if (previous == null) return 0;
-        JSONArray kept = new JSONArray();
-        int removed = 0;
-        for (int i = 0; i < previous.length(); i++) {
-            JSONObject item = previous.optJSONObject(i);
-            if (item == null) continue;
-            if (item.optBoolean("personal", false)) removed++;
-            else kept.put(item);
+        if (videoId == null || videoId.isEmpty()) {
+            return 0;
         }
-        putValue(root, videoId, kept);
-        writeRoot(root);
-        return removed;
+        return mHelper.getWritableDatabase().delete(TABLE_SEGMENTS,
+                COL_VIDEO_ID + "=? AND " + COL_SOURCE + "=?",
+                new String[]{videoId, String.valueOf(SOURCE_PERSONAL)});
     }
 
-    private JSONObject readRoot() {
-        String raw = mPrefs.getProfileData(PREF_KEY);
-        if (raw == null || raw.isEmpty()) return new JSONObject();
-        try { return new JSONObject(raw); }
-        catch (JSONException error) { return new JSONObject(); }
-    }
-
-    private void writeRoot(JSONObject root) {
-        mPrefs.setProfileData(PREF_KEY, root.toString());
-    }
-
-    private void putValue(JSONObject root, String key, JSONArray value) {
-        try { root.put(key, value); }
-        catch (JSONException ignored) { }
-    }
-
-    private void trimOldest(JSONObject root) {
-        while (root.length() > MAX_CACHED_VIDEOS) {
-            Iterator<String> keys = root.keys();
-            if (!keys.hasNext()) break;
-            root.remove(keys.next());
+    public synchronized int getPersonalSegmentCount(String videoId) {
+        if (videoId == null || videoId.isEmpty()) {
+            return 0;
         }
+
+        int count = 0;
+        try (Cursor cursor = mHelper.getReadableDatabase().rawQuery(
+                "SELECT COUNT(*) FROM " + TABLE_SEGMENTS + " WHERE " + COL_VIDEO_ID
+                        + "=? AND " + COL_SOURCE + "=?",
+                new String[]{videoId, String.valueOf(SOURCE_PERSONAL)})) {
+            if (cursor.moveToFirst()) {
+                count = cursor.getInt(0);
+            }
+        }
+        return count;
     }
 
-    private boolean isValid(SponsorSegment segment) {
-        return segment != null && segment.getStartMs() >= 0
-                && segment.getEndMs() > segment.getStartMs() && segment.getCategory() != null;
+    private static ContentValues toValues(String videoId, long startMs, long endMs,
+                                          String category, String action, int source) {
+        ContentValues values = new ContentValues();
+        values.put(COL_VIDEO_ID, videoId);
+        values.put(COL_START_MS, startMs);
+        values.put(COL_END_MS, endMs);
+        values.put(COL_CATEGORY, category);
+        values.put(COL_ACTION, action == null ? SponsorSegment.ACTION_SKIP : action);
+        values.put(COL_SOURCE, source);
+        return values;
     }
 
-    private JSONObject toJson(SponsorSegment segment, boolean personal) {
-        JSONObject item = new JSONObject();
-        try {
-            item.put("start", segment.getStartMs());
-            item.put("end", segment.getEndMs());
-            item.put("category", segment.getCategory());
-            item.put("action", segment.getAction() == null ? SponsorSegment.ACTION_SKIP : segment.getAction());
-            item.put("personal", personal);
-        } catch (JSONException ignored) { }
-        return item;
-    }
-
-    private LocalSegment parse(JSONObject item) {
-        long start = item.optLong("start", -1);
-        long end = item.optLong("end", -1);
-        String category = item.optString("category", null);
-        if (start < 0 || end <= start || category == null || category.isEmpty()) return null;
-        return new LocalSegment(start, end, category, item.optString("action", SponsorSegment.ACTION_SKIP));
+    private static boolean isValid(long startMs, long endMs, String category) {
+        return startMs >= 0 && endMs > startMs && category != null && !category.trim().isEmpty();
     }
 
     private static final class LocalSegment implements SponsorSegment {
-        private final long mStart;
-        private final long mEnd;
+        private final long mStartMs;
+        private final long mEndMs;
         private final String mCategory;
         private final String mAction;
-        LocalSegment(long start, long end, String category, String action) {
-            mStart = start; mEnd = end; mCategory = category;
+
+        private LocalSegment(long startMs, long endMs, String category, String action) {
+            mStartMs = startMs;
+            mEndMs = endMs;
+            mCategory = category;
             mAction = action == null ? SponsorSegment.ACTION_SKIP : action;
         }
-        @Override public long getStartMs() { return mStart; }
-        @Override public long getEndMs() { return mEnd; }
-        @Override public String getCategory() { return mCategory; }
-        @Override public String getAction() { return mAction; }
+
+        @Override
+        public long getStartMs() {
+            return mStartMs;
+        }
+
+        @Override
+        public long getEndMs() {
+            return mEndMs;
+        }
+
+        @Override
+        public String getCategory() {
+            return mCategory;
+        }
+
+        @Override
+        public String getAction() {
+            return mAction;
+        }
+    }
+
+    private static final class DatabaseHelper extends SQLiteOpenHelper {
+        private DatabaseHelper(Context context) {
+            super(context, DB_NAME, null, DB_VERSION);
+        }
+
+        @Override
+        public void onCreate(SQLiteDatabase db) {
+            db.execSQL("CREATE TABLE " + TABLE_SEGMENTS + " ("
+                    + COL_ID + " INTEGER PRIMARY KEY AUTOINCREMENT, "
+                    + COL_VIDEO_ID + " TEXT NOT NULL, "
+                    + COL_START_MS + " INTEGER NOT NULL, "
+                    + COL_END_MS + " INTEGER NOT NULL, "
+                    + COL_CATEGORY + " TEXT NOT NULL, "
+                    + COL_ACTION + " TEXT NOT NULL, "
+                    + COL_SOURCE + " INTEGER NOT NULL)");
+            db.execSQL("CREATE INDEX idx_sponsor_segments_video "
+                    + "ON " + TABLE_SEGMENTS + "(" + COL_VIDEO_ID + ", " + COL_START_MS + ")");
+            db.execSQL("CREATE INDEX idx_sponsor_segments_source "
+                    + "ON " + TABLE_SEGMENTS + "(" + COL_VIDEO_ID + ", " + COL_SOURCE + ")");
+        }
+
+        @Override
+        public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
+            // Version 1 is the first SQLite schema; future upgrades must preserve user rows.
+        }
     }
 }
