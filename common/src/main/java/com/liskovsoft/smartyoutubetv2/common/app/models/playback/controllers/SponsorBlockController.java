@@ -192,7 +192,7 @@ public class SponsorBlockController extends BasePlayerController {
         }
 
         mSegmentsAction = mCachedSegmentsAction
-                .flatMap(this::startSponsorWatcher)
+                .switchMap(this::startSponsorWatcher)
                 .subscribe(
                         this::skipSegment,
                         error -> Log.d(TAG, "It's ok. Nothing to block in this video. Error msg: %s", error.getMessage())
