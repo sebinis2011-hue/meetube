@@ -5,6 +5,7 @@ import android.text.TextUtils;
 import androidx.core.content.ContextCompat;
 import com.liskovsoft.smartyoutubetv2.common.R;
 import com.liskovsoft.smartyoutubetv2.common.app.models.data.Video;
+import com.liskovsoft.smartyoutubetv2.common.app.models.playback.controllers.SponsorBlockController;
 import com.liskovsoft.smartyoutubetv2.common.app.models.playback.controllers.SponsorBlockController.SegmentAction;
 import com.liskovsoft.smartyoutubetv2.common.app.models.playback.ui.OptionCategory;
 import com.liskovsoft.smartyoutubetv2.common.app.models.playback.ui.OptionItem;
@@ -43,6 +44,7 @@ public class SponsorBlockSettingsPresenter extends BasePresenter<Void> {
         appendColorMarkersCategory(settingsPresenter);
         appendIgnoreShortSegmentsCategory(settingsPresenter);
         appendMiscCategory(settingsPresenter);
+        appendLocalSegmentTools(settingsPresenter);
         appendLinks(settingsPresenter);
 
         settingsPresenter.showDialog(getContext().getString(R.string.content_block_provider), onFinish);
@@ -153,12 +155,74 @@ public class SponsorBlockSettingsPresenter extends BasePresenter<Void> {
                 optionItem -> mSponsorBlockData.setDontSkipSegmentAgainEnabled(optionItem.isSelected()),
                 mSponsorBlockData.isDontSkipSegmentAgainEnabled()));
 
-        options.add(UiOptionItem.from(getContext().getString(R.string.content_block_alt_server),
-                getContext().getString(R.string.content_block_alt_server_desc),
-                optionItem -> mSponsorBlockData.enableAltServer(optionItem.isSelected()),
-                mSponsorBlockData.isAltServerEnabled()));
 
         settingsPresenter.appendCheckedCategory(getContext().getString(R.string.player_other), options);
+    }
+
+    private void appendLocalSegmentTools(AppDialogPresenter settingsPresenter) {
+        PlaybackPresenter playback = PlaybackPresenter.instance(getContext());
+        Video video = playback.getVideo();
+        SponsorBlockController controller = playback.getController(SponsorBlockController.class);
+
+        if (video == null || video.videoId == null || controller == null) {
+            return;
+        }
+
+        settingsPresenter.appendSingleButton(UiOptionItem.from(
+                getContext().getString(R.string.sponsorblock_local_mark_start),
+                option -> {
+                    if (controller.markLocalSegmentStart()) {
+                        MessageHelpers.showMessage(getContext(),
+                                getContext().getString(R.string.sponsorblock_local_start_marked));
+                    }
+                }));
+
+        settingsPresenter.appendSingleButton(UiOptionItem.from(
+                getContext().getString(R.string.sponsorblock_local_finish),
+                option -> {
+                    if (!controller.hasPendingLocalSegmentStart()) {
+                        MessageHelpers.showMessage(getContext(),
+                                getContext().getString(R.string.sponsorblock_local_mark_start_first));
+                        return;
+                    }
+
+                    List<OptionItem> categories = new ArrayList<>();
+                    Set<String> enabledCategories = mSponsorBlockData.getEnabledCategories();
+                    for (String category : mSponsorBlockData.getAllCategories()) {
+                        if (!enabledCategories.contains(category)) {
+                            continue;
+                        }
+                        Integer titleRes = mSponsorBlockData.getLocalizedRes(category);
+                        if (titleRes == null) {
+                            continue;
+                        }
+                        categories.add(UiOptionItem.from(getContext().getString(titleRes),
+                                selected -> {
+                                    boolean saved = controller.finishLocalSegment(category);
+                                    AppDialogPresenter.instance(getContext()).goBack();
+                                    MessageHelpers.showMessage(getContext(), getContext().getString(
+                                            saved ? R.string.sponsorblock_local_saved : R.string.sponsorblock_local_invalid));
+                                }));
+                    }
+
+                    if (categories.isEmpty()) {
+                        MessageHelpers.showMessage(getContext(),
+                                getContext().getString(R.string.sponsorblock_local_enable_category_first));
+                        return;
+                    }
+
+                    AppDialogPresenter dialog = AppDialogPresenter.instance(getContext());
+                    dialog.appendRadioCategory(getContext().getString(R.string.sponsorblock_local_choose_category), categories);
+                    dialog.showDialog(getContext().getString(R.string.sponsorblock_local_choose_category));
+                }));
+
+        settingsPresenter.appendSingleButton(UiOptionItem.from(
+                getContext().getString(R.string.sponsorblock_local_delete),
+                option -> {
+                    int removed = controller.removeLocalSegments();
+                    MessageHelpers.showMessage(getContext(), getContext().getString(
+                            R.string.sponsorblock_local_deleted, removed));
+                }));
     }
 
     private void appendExcludeChannelButton(AppDialogPresenter settingsPresenter) {
