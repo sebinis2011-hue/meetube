@@ -6,6 +6,7 @@ import com.liskovsoft.mediaserviceinterfaces.MediaItemService;
 import com.liskovsoft.mediaserviceinterfaces.ServiceManager;
 import com.liskovsoft.mediaserviceinterfaces.data.MediaItemMetadata;
 import com.liskovsoft.mediaserviceinterfaces.data.SponsorSegment;
+import com.liskovsoft.smartyoutubetv2.common.app.models.playback.controllers.SponsorBlockLocalStore;
 import com.liskovsoft.sharedutils.helpers.Helpers;
 import com.liskovsoft.sharedutils.helpers.MessageHelpers;
 import com.liskovsoft.sharedutils.mylogger.Log;
@@ -177,7 +178,15 @@ public class SponsorBlockController extends BasePlayerController {
         if (!Helpers.equals(mVideoId, item.videoId) || mCachedSegmentsAction == null) {
             // NOTE: SponsorBlock (when happened java.net.SocketTimeoutException) could block whole application with Schedulers.io()
             // Because Schedulers.io() reuses blocked threads in RxJava 2: https://github.com/ReactiveX/RxJava/issues/6542
+            List<SponsorSegment> localSegments = SponsorBlockLocalStore.instance(getContext())
+                    .getSegments(item.videoId);
             mCachedSegmentsAction = mMediaItemService.getSponsorSegmentsObserve(item.videoId, getSponsorBlockData().getEnabledCategories())
+                    .map(remoteSegments -> {
+                        SponsorBlockLocalStore.instance(getContext()).saveCommunitySegments(item.videoId, remoteSegments);
+                        return SponsorBlockLocalStore.instance(getContext()).getSegments(item.videoId);
+                    })
+                    .onErrorReturn(error -> localSegments)
+                    .startWithItem(localSegments)
                     .cache();
             mVideoId = item.videoId;
         }
