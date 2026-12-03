@@ -111,9 +111,11 @@ public final class SponsorBlockLocalStore {
     }
 
     private void trimOldest(JSONObject root) {
-        if (root.length() <= MAX_CACHED_VIDEOS) return;
-        Iterator<String> keys = root.keys();
-        while (root.length() > MAX_CACHED_VIDEOS && keys.hasNext()) root.remove(keys.next());
+        while (root.length() > MAX_CACHED_VIDEOS) {
+            Iterator<String> keys = root.keys();
+            if (!keys.hasNext()) break;
+            root.remove(keys.next());
+        }
     }
 
     private boolean isValid(SponsorSegment segment) {
