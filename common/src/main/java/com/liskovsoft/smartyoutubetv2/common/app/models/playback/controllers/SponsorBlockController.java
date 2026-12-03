@@ -2,8 +2,6 @@ package com.liskovsoft.smartyoutubetv2.common.app.models.playback.controllers;
 
 import androidx.annotation.NonNull;
 import androidx.core.content.ContextCompat;
-import com.liskovsoft.mediaserviceinterfaces.MediaItemService;
-import com.liskovsoft.mediaserviceinterfaces.ServiceManager;
 import com.liskovsoft.mediaserviceinterfaces.data.MediaItemMetadata;
 import com.liskovsoft.mediaserviceinterfaces.data.SponsorSegment;
 import com.liskovsoft.sharedutils.helpers.Helpers;
@@ -21,26 +19,25 @@ import com.liskovsoft.smartyoutubetv2.common.app.presenters.settings.SponsorBloc
 import com.liskovsoft.smartyoutubetv2.common.prefs.SponsorBlockData;
 import com.liskovsoft.sharedutils.rx.RxHelper;
 import com.liskovsoft.smartyoutubetv2.common.utils.Utils;
-import com.liskovsoft.youtubeapi.service.YouTubeServiceManager;
 import io.reactivex.rxjava3.core.Observable;
 import io.reactivex.rxjava3.disposables.Disposable;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 
 public class SponsorBlockController extends BasePlayerController {
     private static final String TAG = SponsorBlockController.class.getSimpleName();
     private static final long POLL_INTERVAL_MS = 1_000;
     private static final int CONTENT_BLOCK_ID = 144;
-    private MediaItemService mMediaItemService;
     private List<SponsorSegment> mOriginalSegments;
     private List<SponsorSegment> mActiveSegments;
     private long mLastSkipPosMs;
     private boolean mSkipExclude;
     private Disposable mSegmentsAction;
-    private Observable<List<SponsorSegment>> mCachedSegmentsAction;
     private String mVideoId;
+    private long mPendingLocalStartMs = -1;
 
     public static class SegmentAction {
         public String segmentCategory;
@@ -79,14 +76,9 @@ public class SponsorBlockController extends BasePlayerController {
     }
 
     @Override
-    public void onInit() {
-        ServiceManager service = YouTubeServiceManager.instance();
-        mMediaItemService = service.getMediaItemService();
-    }
-
-    @Override
     public void onNewVideo(Video item) {
         mSkipExclude = false;
+        mPendingLocalStartMs = -1;
         if (getPlayer() != null) {
             getPlayer().setSeekBarSegments(null); // reset colors
         }
@@ -167,32 +159,100 @@ public class SponsorBlockController extends BasePlayerController {
         return video != null;
     }
 
+    /** Marks the current playback position as the start of a personal segment. */
+    public boolean markLocalSegmentStart() {
+        if (getPlayer() == null || getVideo() == null || getVideo().videoId == null) {
+            return false;
+        }
+        mPendingLocalStartMs = Math.max(0, getPlayer().getPositionMs());
+        return true;
+    }
+
+    public boolean hasPendingLocalSegmentStart() {
+        return mPendingLocalStartMs >= 0;
+    }
+
+    /** Saves a personal segment ending at the current playback position. */
+    public boolean finishLocalSegment(String category) {
+        Video video = getVideo();
+        if (mPendingLocalStartMs < 0 || getPlayer() == null || video == null
+                || video.videoId == null || category == null) {
+            return false;
+        }
+
+        long endMs = getPlayer().getPositionMs();
+        if (endMs <= mPendingLocalStartMs || getContext() == null) {
+            return false;
+        }
+
+        boolean saved = SponsorBlockLocalStore.instance(getContext()).addPersonalSegment(
+                video.videoId, mPendingLocalStartMs, endMs, category, SponsorSegment.ACTION_SKIP);
+        if (saved) {
+            mPendingLocalStartMs = -1;
+            onVideoLoaded(video);
+        }
+        return saved;
+    }
+
+    public int removeLocalSegments() {
+        Video video = getVideo();
+        if (video == null || video.videoId == null || getContext() == null) {
+            return 0;
+        }
+
+        mPendingLocalStartMs = -1;
+        int removed = SponsorBlockLocalStore.instance(getContext()).removePersonalSegments(video.videoId);
+        onVideoLoaded(video);
+        return removed;
+    }
+
+    public int getLocalSegmentCount() {
+        Video video = getVideo();
+        if (video == null || video.videoId == null || getContext() == null) {
+            return 0;
+        }
+        return SponsorBlockLocalStore.instance(getContext()).getPersonalSegmentCount(video.videoId);
+    }
+
     private void updateSponsorSegmentsAndWatch(Video item) {
-        if (item == null || item.videoId == null || item.isLive || getSponsorBlockData().getEnabledCategories().isEmpty()) {
+        if (item == null || item.videoId == null || item.isLive
+                || getSponsorBlockData().getEnabledCategories().isEmpty() || getContext() == null) {
             mActiveSegments = mOriginalSegments = null;
-            mCachedSegmentsAction = null;
+            if (getPlayer() != null) {
+                getPlayer().setSeekBarSegments(null);
+            }
+            mVideoId = item != null ? item.videoId : null;
             return;
         }
 
-        if (!Helpers.equals(mVideoId, item.videoId) || mCachedSegmentsAction == null) {
-            // NOTE: SponsorBlock (when happened java.net.SocketTimeoutException) could block whole application with Schedulers.io()
-            // Because Schedulers.io() reuses blocked threads in RxJava 2: https://github.com/ReactiveX/RxJava/issues/6542
-            mCachedSegmentsAction = mMediaItemService.getSponsorSegmentsObserve(item.videoId, getSponsorBlockData().getEnabledCategories())
-                    .cache();
-            mVideoId = item.videoId;
+        // Playback is deliberately offline with respect to SponsorBlock. Only segments
+        // already stored on this device (personal or explicitly imported community data)
+        // are considered here.
+        List<SponsorSegment> storedSegments = SponsorBlockLocalStore.instance(getContext())
+                .getSegments(item.videoId);
+        Set<String> enabledCategories = getSponsorBlockData().getEnabledCategories();
+        List<SponsorSegment> activeSegments = new ArrayList<>();
+
+        for (SponsorSegment segment : storedSegments) {
+            if (segment != null && enabledCategories.contains(segment.getCategory())) {
+                activeSegments.add(segment);
+            }
         }
 
-        mSegmentsAction = mCachedSegmentsAction
-                .flatMap(this::startSponsorWatcher)
+        mVideoId = item.videoId;
+        mSegmentsAction = startSponsorWatcher(activeSegments)
                 .subscribe(
                         this::skipSegment,
-                        error -> Log.d(TAG, "It's ok. Nothing to block in this video. Error msg: %s", error.getMessage())
+                        error -> Log.d(TAG, "It's ok. No local segments to block in this video. Error msg: %s", error.getMessage())
                 );
     }
 
     private Observable<Long> startSponsorWatcher(List<SponsorSegment> segments) {
         if (getPlayer() == null || segments == null || segments.isEmpty()) {
             mActiveSegments = mOriginalSegments = null;
+            if (getPlayer() != null) {
+                getPlayer().setSeekBarSegments(null);
+            }
             return Observable.empty();
         }
 

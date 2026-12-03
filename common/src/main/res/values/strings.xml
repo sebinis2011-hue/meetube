@@ -801,4 +801,14 @@
         <item quantity="one">%s second</item>
         <item quantity="other">%s seconds</item>
     </plurals>
+    <string name="sponsorblock_local_mark_start">Mark local segment start here</string>
+    <string name="sponsorblock_local_finish">Finish and save local segment</string>
+    <string name="sponsorblock_local_choose_category">Choose segment category</string>
+    <string name="sponsorblock_local_start_marked">Segment start marked. Seek to its end, then finish saving.</string>
+    <string name="sponsorblock_local_mark_start_first">Mark a start position first.</string>
+    <string name="sponsorblock_local_saved">Local SponsorBlock segment saved.</string>
+    <string name="sponsorblock_local_invalid">The segment end must be after its start.</string>
+    <string name="sponsorblock_local_enable_category_first">Enable at least one segment category in SponsorBlock settings first.</string>
+    <string name="sponsorblock_local_delete">Delete my local segments for this video</string>
+    <string name="sponsorblock_local_deleted">Deleted %1$d local segment(s).</string>
 </resources>

@@ -17,12 +17,17 @@ permission to convey the resulting work.
 MeeTube can query the following community services. Their **data** is licensed
 separately from their code, and MeeTube uses it under those terms:
 
-- **SponsorBlock** — sponsor-segment data © SponsorBlock and its contributors,
+- **SponsorBlock** — community segment data © SponsorBlock and its contributors,
   licensed under **CC BY-NC-SA 4.0**
   (https://creativecommons.org/licenses/by-nc-sa/4.0/).
-  API: https://sponsor.ajay.app · Project: https://github.com/ajayyy/SponsorBlock
-  MeeTube uses this data unmodified to skip segments; it does not redistribute
-  the database. MeeTube is a non-commercial, free, open-source project.
+  Project and data source: https://github.com/ajayyy/SponsorBlock · https://sponsor.ajay.app
+  This local-only playback implementation reads segments from the on-device SQLite
+  store and makes no SponsorBlock API requests. User-created segments stay on the
+  device. The current build does not bundle or import the community database, so
+  a fresh install has no preloaded community segments until a separate local-data
+  import path is implemented. Any future community-data import or redistribution
+  must follow the CC BY-NC-SA 4.0 terms. MeeTube is a non-commercial, free,
+  open-source project.
 - **DeArrow** — title/thumbnail branding data © DeArrow and its contributors,
   licensed under **CC BY-NC-SA 4.0**.
   API: https://sponsor.ajay.app/api/branding · Project: https://dearrow.ajay.app

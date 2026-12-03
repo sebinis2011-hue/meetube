@@ -780,4 +780,14 @@
   <string name="app_restore_desc">NOTA: el zip de la copia de seguridad debe copiarse a esta carpeta manualmente o desde un gestor de archivos con \'Abrir con\'</string>
   <string name="local_backup_not_supported">La copia de seguridad automática no se admite en Android TV 11 o superior por restricciones del sistema. Usa Google Drive en su lugar.</string>
   <string name="stable_restore">Restaurar la versión estable (se perderán todos los datos)</string>
+    <string name="sponsorblock_local_mark_start">Marcar aquí el inicio del segmento local</string>
+    <string name="sponsorblock_local_finish">Finalizar y guardar el segmento local</string>
+    <string name="sponsorblock_local_choose_category">Elige la categoría del segmento</string>
+    <string name="sponsorblock_local_start_marked">Inicio marcado. Desplázate hasta el final y guarda el segmento.</string>
+    <string name="sponsorblock_local_mark_start_first">Primero marca la posición inicial.</string>
+    <string name="sponsorblock_local_saved">Segmento local de SponsorBlock guardado.</string>
+    <string name="sponsorblock_local_invalid">El final debe estar después del inicio.</string>
+    <string name="sponsorblock_local_enable_category_first">Primero activa al menos una categoría en los ajustes de SponsorBlock.</string>
+    <string name="sponsorblock_local_delete">Eliminar mis segmentos locales de este vídeo</string>
+    <string name="sponsorblock_local_deleted">Se eliminaron %1$d segmentos locales.</string>
 </resources>
